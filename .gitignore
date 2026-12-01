@@ -1,0 +1,20 @@
+# macOS & Xcode
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+dist/
+*.app/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local user data & API secrets (never commit)
+memos.json
+ai_config.json
+*.local.json
+.env

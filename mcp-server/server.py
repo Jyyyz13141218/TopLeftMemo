@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""
+TopLeftMemo MCP Server (stdio, zero external dependencies).
+Compatible with Antigravity, Codex CLI, Claude Code, Cursor, and any MCP client.
+Reads and writes ~/Library/Application Support/TopLeftMemo/memos.json atomically.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+def get_memos_path() -> Path:
+    custom = os.environ.get("TOPLEFT_MEMO_FILE")
+    if custom:
+        return Path(custom).expanduser()
+    return Path.home() / "Library" / "Application Support" / "TopLeftMemo" / "memos.json"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_db() -> Dict[str, Any]:
+    path = get_memos_path()
+    if not path.exists():
+        return {"version": 1, "memos": []}
+    with path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    if "memos" not in data or not isinstance(data["memos"], list):
+        data["memos"] = []
+    return data
+
+
+def save_db(db: Dict[str, Any]) -> None:
+    path = get_memos_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=".memos.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(db, f, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "list_memos",
+        "description": "List memos from TopLeftMemo. Filter by status: pending, completed, or all.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["pending", "completed", "all"],
+                    "default": "pending",
+                }
+            },
+        },
+    },
+    {
+        "name": "add_memo",
+        "description": "Add a new memo/reminder to TopLeftMemo with optional DDL (due_at) and 24h/12h/3h reminders.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Memo title"},
+                "notes": {"type": "string", "default": "", "description": "Optional details or action steps"},
+                "priority": {"type": "string", "enum": ["high", "medium", "low"], "default": "medium"},
+                "due_at": {"type": "string", "description": "Optional ISO8601 deadline, e.g. 2026-12-02T18:00:00+08:00"},
+                "reminder_hours": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "default": [24, 12, 3],
+                    "description": "Hours before due_at to trigger strong reminders",
+                },
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "update_memo",
+        "description": "Update an existing memo's title, notes, priority, due_at, or reminder_hours.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Memo UUID"},
+                "title": {"type": "string"},
+                "notes": {"type": "string"},
+                "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                "due_at": {"type": "string", "description": "ISO8601 deadline or empty string to clear"},
+                "reminder_hours": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "complete_memo",
+        "description": "Mark a memo as completed by its UUID.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "snooze_memo",
+        "description": "Snooze an active memo reminder for N minutes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "minutes": {"type": "integer", "default": 60},
+            },
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "delete_memo",
+        "description": "Delete a memo by its UUID.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
+    {
+        "name": "prioritize_memos",
+        "description": "Batch update priorities, notes, or due_at for multiple memos.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "updates": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                            "notes": {"type": "string"},
+                            "due_at": {"type": "string"},
+                        },
+                        "required": ["id"],
+                    },
+                }
+            },
+            "required": ["updates"],
+        },
+    },
+]
+
+
+def handle_tool_call(name: str, args: Dict[str, Any]) -> str:
+    db = load_db()
+    memos: List[Dict[str, Any]] = db["memos"]
+    ts = now_iso()
+
+    if name == "list_memos":
+        status = args.get("status", "pending")
+        if status == "pending":
+            filtered = [m for m in memos if not m.get("isCompleted", False)]
+        elif status == "completed":
+            filtered = [m for m in memos if m.get("isCompleted", False)]
+        else:
+            filtered = memos
+        return json.dumps({"count": len(filtered), "memos": filtered}, ensure_ascii=False, indent=2)
+
+    if name == "add_memo":
+        item: Dict[str, Any] = {
+            "id": str(uuid.uuid4()).upper(),
+            "title": args["title"].strip(),
+            "notes": args.get("notes", ""),
+            "priority": args.get("priority", "medium"),
+            "reminderHours": sorted(args.get("reminder_hours", [24, 12, 3]), reverse=True),
+            "triggeredStages": [],
+            "isCompleted": False,
+            "createdAt": ts,
+            "updatedAt": ts,
+            "source": "ai",
+        }
+        if args.get("due_at"):
+            item["dueAt"] = args["due_at"]
+        memos.insert(0, item)
+        save_db(db)
+        return json.dumps({"added": item}, ensure_ascii=False, indent=2)
+
+    if name == "update_memo":
+        target_id = args["id"].upper()
+        for m in memos:
+            if m.get("id", "").upper() == target_id:
+                for k_arg, k_json in [("title", "title"), ("notes", "notes"), ("priority", "priority")]:
+                    if k_arg in args and args[k_arg] is not None:
+                        m[k_json] = args[k_arg]
+                if "due_at" in args:
+                    if args["due_at"]:
+                        m["dueAt"] = args["due_at"]
+                    else:
+                        m.pop("dueAt", None)
+                if "reminder_hours" in args and args["reminder_hours"]:
+                    m["reminderHours"] = sorted(args["reminder_hours"], reverse=True)
+                m["updatedAt"] = ts
+                m["source"] = "ai"
+                save_db(db)
+                return json.dumps({"updated": m}, ensure_ascii=False, indent=2)
+        raise ValueError(f"Memo not found: {args['id']}")
+
+    if name == "complete_memo":
+        target_id = args["id"].upper()
+        for m in memos:
+            if m.get("id", "").upper() == target_id:
+                m["isCompleted"] = True
+                m["completedAt"] = ts
+                m.pop("snoozedUntil", None)
+                m["updatedAt"] = ts
+                save_db(db)
+                return json.dumps({"completed": m}, ensure_ascii=False, indent=2)
+        raise ValueError(f"Memo not found: {args['id']}")
+
+    if name == "snooze_memo":
+        target_id = args["id"].upper()
+        minutes = int(args.get("minutes", 60))
+        snooze_ts = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for m in memos:
+            if m.get("id", "").upper() == target_id:
+                m["snoozedUntil"] = snooze_ts
+                m["updatedAt"] = ts
+                save_db(db)
+                return json.dumps({"snoozed": m}, ensure_ascii=False, indent=2)
+        raise ValueError(f"Memo not found: {args['id']}")
+
+    if name == "delete_memo":
+        target_id = args["id"].upper()
+        new_memos = [m for m in memos if m.get("id", "").upper() != target_id]
+        if len(new_memos) == len(memos):
+            raise ValueError(f"Memo not found: {args['id']}")
+        db["memos"] = new_memos
+        save_db(db)
+        return json.dumps({"deleted_id": args["id"]}, ensure_ascii=False)
+
+    if name == "prioritize_memos":
+        updates = {u["id"].upper(): u for u in args.get("updates", []) if "id" in u}
+        changed = 0
+        for m in memos:
+            u = updates.get(m.get("id", "").upper())
+            if not u:
+                continue
+            if "priority" in u:
+                m["priority"] = u["priority"]
+            if "notes" in u:
+                m["notes"] = u["notes"]
+            if "due_at" in u and u["due_at"]:
+                m["dueAt"] = u["due_at"]
+            m["updatedAt"] = ts
+            m["source"] = "ai"
+            changed += 1
+        save_db(db)
+        return json.dumps({"updated_count": changed}, ensure_ascii=False)
+
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def send_response(msg: Dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def main() -> None:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        req_id = req.get("id")
+        method = req.get("method", "")
+        params = req.get("params") or {}
+
+        if method == "notifications/initialized":
+            continue
+
+        if req_id is None:
+            continue
+
+        try:
+            if method == "initialize":
+                result = {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "topleft-memo-mcp", "version": "1.0.0"},
+                }
+                send_response({"jsonrpc": "2.0", "id": req_id, "result": result})
+            elif method == "tools/list":
+                send_response({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
+            elif method == "tools/call":
+                tool_name = params.get("name", "")
+                tool_args = params.get("arguments") or {}
+                text = handle_tool_call(tool_name, tool_args)
+                send_response({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": text}]},
+                })
+            elif method == "ping":
+                send_response({"jsonrpc": "2.0", "id": req_id, "result": {}})
+            else:
+                send_response({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"Method not found: {method}"},
+                })
+        except Exception as exc:
+            send_response({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": str(exc)},
+            })
+
+
+if __name__ == "__main__":
+    main()
