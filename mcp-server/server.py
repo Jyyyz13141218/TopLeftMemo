@@ -79,19 +79,25 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "add_memo",
-        "description": "Add a new memo/reminder to TopLeftMemo with optional DDL (due_at) and 24h/12h/3h reminders.",
+        "description": (
+            "Add a new memo/reminder to TopLeftMemo. "
+            "IMPORTANT FOR AI: Before calling this tool, if the user has NOT clearly specified "
+            "(1) the exact date and time (due_at), or "
+            "(2) whether it should be completed BEFORE that time ('before': 24h/12h/3h reminders) "
+            "or AT that exact time ('exact': 1h/0h reminders), "
+            "you MUST ask the user to clarify both before calling add_memo (unless they explicitly say no deadline)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "Memo title"},
                 "notes": {"type": "string", "default": "", "description": "Optional details or action steps"},
                 "priority": {"type": "string", "enum": ["high", "medium", "low"], "default": "medium"},
-                "due_at": {"type": "string", "description": "Optional ISO8601 deadline, e.g. 2026-12-03T18:00:00+08:00"},
+                "due_at": {"type": "string", "description": "Specific ISO8601 date and time, e.g. 2026-12-07T18:00:00+08:00"},
                 "deadline_mode": {
                     "type": "string",
                     "enum": ["before", "exact"],
-                    "default": "before",
-                    "description": "'before' = complete before due_at (24h/12h/3h reminders); 'exact' = must happen at exact due_at (1h/0h reminders)",
+                    "description": "'before' = 在此之前完成 (24h/12h/3h reminders); 'exact' = 准点/到点必须完成 (1h/0h reminders). Always confirm with user if unclear.",
                 },
                 "reminder_hours": {
                     "type": "array",

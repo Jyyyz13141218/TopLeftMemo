@@ -57,16 +57,18 @@ final class AIService: ObservableObject {
                     "title": memo.title,
                     "notes": memo.notes,
                     "priority": memo.priority.rawValue,
-                    "dueAt": memo.dueAt.map { isoFormatter.string(from: $0) } ?? ""
+                    "dueAt": memo.dueAt.map { isoFormatter.string(from: $0) } ?? "",
+                    "deadlineMode": memo.deadlineMode.rawValue
                 ]
             }
 
             let inputJSON = String(data: try JSONSerialization.data(withJSONObject: itemsPayload), encoding: .utf8) ?? "[]"
             let systemPrompt = """
             你是用户的个人效率助手。当前时间是 \(nowStr)。
-            请根据用户待办事项的紧急程度、重要性和截止时间，重新评估 priority（high/medium/low），并在 notes 中给出简短的一句话行动建议（不超过30字）。如果原标题包含明确时间但 dueAt 为空，请推算并填入 ISO8601 格式的 dueAt；否则保留原 dueAt。
+            请根据用户待办事项的紧急程度、重要性和截止时间，重新评估 priority（high/medium/low）和 deadlineMode（before=在此之前完成，exact=准点必须完成），并在 notes 中给出简短的一句话行动建议（不超过30字）。
+            如果某条任务没有明确具体时间或未区分“在此之前完成/准点”，请不要擅自编造 dueAt，可在 notes 中提醒用户补充具体时间与类型。
             严格返回 JSON 数组，不要包含 markdown 代码块或多余解释，格式：
-            [{"id":"...","priority":"high|medium|low","notes":"...","dueAt":"ISO8601或空字符串"}]
+            [{"id":"...","priority":"high|medium|low","deadlineMode":"before|exact","notes":"...","dueAt":"ISO8601或空字符串"}]
             """
 
             let reply = try await chatCompletion(system: systemPrompt, user: inputJSON)
@@ -84,6 +86,9 @@ final class AIService: ObservableObject {
 
                 if let pStr = upd["priority"] as? String, let pri = MemoPriority(rawValue: pStr) {
                     updatedMemos[idx].priority = pri
+                }
+                if let mStr = upd["deadlineMode"] as? String, let mode = DeadlineMode(rawValue: mStr) {
+                    updatedMemos[idx].deadlineMode = mode
                 }
                 if let notes = upd["notes"] as? String, !notes.isEmpty {
                     updatedMemos[idx].notes = notes
