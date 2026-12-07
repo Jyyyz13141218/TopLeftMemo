@@ -16,5 +16,14 @@ __pycache__/
 # Local user data & API secrets (never commit)
 memos.json
 ai_config.json
+auth_config.json
 *.local.json
 .env
+
+# Node.js & Electron
+node_modules/
+desktop/dist/
+backend/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

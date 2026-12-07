@@ -1,0 +1,16 @@
+services:
+  topleft-backend:
+    build: ./backend
+    container_name: topleft-memo-backend
+    ports:
+      - "3789:3789"
+    environment:
+      - PORT=3789
+      - JWT_SECRET=${JWT_SECRET:-change-me-to-a-long-random-secret}
+      - TOPLEFT_DB_PATH=/data/topleftmemo.sqlite
+    volumes:
+      - topleft_data:/data
+    restart: unless-stopped
+
+volumes:
+  topleft_data:

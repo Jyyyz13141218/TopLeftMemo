@@ -9,28 +9,82 @@ import json
 import os
 import sys
 import tempfile
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+def get_app_dir() -> Path:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "TopLeftMemo"
+        return Path.home() / "AppData" / "Roaming" / "TopLeftMemo"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "TopLeftMemo"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "TopLeftMemo"
+    return Path.home() / ".config" / "TopLeftMemo"
+
+
 def get_memos_path() -> Path:
     custom = os.environ.get("TOPLEFT_MEMO_FILE")
     if custom:
         return Path(custom).expanduser()
-    app_support = Path.home() / "Library" / "Application Support" / "TopLeftMemo"
-    sync_cfg_path = app_support / "sync_config.json"
-    if sync_cfg_path.exists():
-        try:
-            cfg = json.loads(sync_cfg_path.read_text(encoding="utf-8"))
-            if cfg.get("mode") == "iCloudDrive":
-                icloud = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "TopLeftMemo" / "memos.json"
-                if icloud.parent.parent.exists():
-                    return icloud
-        except Exception:
+    app_dir = get_app_dir()
+    if sys.platform == "darwin":
+        sync_cfg_path = app_dir / "sync_config.json"
+        if sync_cfg_path.exists():
+            try:
+                cfg = json.loads(sync_cfg_path.read_text(encoding="utf-8"))
+                if cfg.get("mode") == "iCloudDrive":
+                    icloud = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "TopLeftMemo" / "memos.json"
+                    if icloud.parent.parent.exists():
+                        return icloud
+            except Exception:
+                pass
+    return app_dir / "memos.json"
+
+
+def sync_to_cloud_if_configured(db: Dict[str, Any]) -> None:
+    server_url = os.environ.get("TOPLEFT_MEMO_API_URL", "").strip()
+    token = os.environ.get("TOPLEFT_MEMO_TOKEN", "").strip()
+    device_id = "mcp-server"
+
+    if not server_url or not token:
+        auth_file = get_app_dir() / "auth_config.json"
+        if auth_file.exists():
+            try:
+                auth = json.loads(auth_file.read_text(encoding="utf-8"))
+                server_url = str(auth.get("serverUrl") or "").strip()
+                token = str(auth.get("token") or "").strip()
+                device_id = str(auth.get("deviceId") or "mcp-server")
+            except Exception:
+                return
+
+    if not server_url or not token:
+        return
+
+    url = server_url.rstrip("/") + "/api/memos/sync"
+    body = json.dumps({"deviceId": device_id, "memos": db.get("memos", [])}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3):
             pass
-    return app_support / "memos.json"
+    except Exception:
+        # Local atomic save already succeeded; desktop app will sync when online.
+        pass
 
 
 def now_iso() -> str:
@@ -41,8 +95,10 @@ def load_db() -> Dict[str, Any]:
     path = get_memos_path()
     if not path.exists():
         return {"version": 1, "memos": []}
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return {"version": 1, "memos": []}
+    data = json.loads(raw)
     if "memos" not in data or not isinstance(data["memos"], list):
         data["memos"] = []
     return data
@@ -60,6 +116,7 @@ def save_db(db: Dict[str, Any]) -> None:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
         raise
+    sync_to_cloud_if_configured(db)
 
 
 TOOLS: List[Dict[str, Any]] = [
@@ -187,12 +244,13 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> str:
 
     if name == "list_memos":
         status = args.get("status", "pending")
+        active = [m for m in memos if not m.get("deletedAt")]
         if status == "pending":
-            filtered = [m for m in memos if not m.get("isCompleted", False)]
+            filtered = [m for m in active if not m.get("isCompleted", False)]
         elif status == "completed":
-            filtered = [m for m in memos if m.get("isCompleted", False)]
+            filtered = [m for m in active if m.get("isCompleted", False)]
         else:
-            filtered = memos
+            filtered = active
         return json.dumps({"count": len(filtered), "memos": filtered}, ensure_ascii=False, indent=2)
 
     if name == "add_memo":
@@ -263,10 +321,15 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> str:
 
     if name == "delete_memo":
         target_id = args["id"].upper()
-        new_memos = [m for m in memos if m.get("id", "").upper() != target_id]
-        if len(new_memos) == len(memos):
+        found = False
+        for m in memos:
+            if m.get("id", "").upper() == target_id and not m.get("deletedAt"):
+                m["deletedAt"] = ts
+                m["updatedAt"] = ts
+                found = True
+                break
+        if not found:
             raise ValueError(f"Memo not found: {args['id']}")
-        db["memos"] = new_memos
         save_db(db)
         return json.dumps({"deleted_id": args["id"]}, ensure_ascii=False)
 

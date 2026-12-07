@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TopLeftMemo</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="root" class="root">
+      <!-- Capsule Mode -->
+      <div id="capsule" class="capsule">
+        <span id="capsule-dot" class="status-dot blue"></span>
+        <span id="capsule-count" class="capsule-count">备忘 0</span>
+        <span class="capsule-divider"></span>
+        <span id="capsule-countdown" class="capsule-sub">悬停展开</span>
+        <span id="capsule-sync-dot" class="sync-dot offline" title="未登录云端同步"></span>
+      </div>
+
+      <!-- Expanded Card Mode -->
+      <div id="card" class="card hidden">
+        <div class="header">
+          <div class="header-left">
+            <button id="btn-pin" class="icon-btn" title="固定展开 (图钉)">📌</button>
+            <div class="title-group">
+              <span class="app-title">TopLeftMemo</span>
+              <span id="sync-badge" class="sync-badge offline">本地模式</span>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button id="btn-sync" class="icon-btn hidden" title="立即同步">🔄</button>
+            <button id="btn-account" class="icon-btn" title="账号与多设备互联">👤</button>
+            <button id="btn-ai-organize" class="pill-btn accent" title="使用内置 AI 自动整理优先级与建议">✨ AI 整理</button>
+            <button id="btn-settings" class="icon-btn" title="AI 设置">⚙️</button>
+          </div>
+        </div>
+
+        <!-- Main Memo View -->
+        <div id="view-main" class="view-body">
+          <div class="quick-add">
+            <div class="input-row">
+              <input id="input-title" type="text" placeholder="添加备忘或 DDL..." autocomplete="off" />
+              <button id="btn-add" class="primary-btn">添加</button>
+            </div>
+            <div class="options-row">
+              <select id="select-priority" title="优先级">
+                <option value="high">高优先级</option>
+                <option value="medium" selected>中优先级</option>
+                <option value="low">低优先级</option>
+              </select>
+              <select id="select-ddl" title="截止时间">
+                <option value="none">无 DDL</option>
+                <option value="4h">+4h</option>
+                <option value="13h">+13h</option>
+                <option value="25h">+25h</option>
+                <option value="48h">+48h</option>
+                <option value="custom">自定义</option>
+              </select>
+              <input id="input-custom-ddl" type="datetime-local" class="hidden" />
+            </div>
+          </div>
+
+          <div class="tabs-bar">
+            <div class="tabs">
+              <button id="tab-pending" class="tab active">待办 (<span id="count-pending">0</span>)</button>
+              <button id="tab-completed" class="tab">已完成 (<span id="count-completed">0</span>)</button>
+            </div>
+            <button id="btn-clear-completed" class="link-btn hidden">清空已完成</button>
+          </div>
+
+          <div id="memo-list" class="memo-list"></div>
+
+          <div id="status-bar" class="status-bar hidden"></div>
+        </div>
+
+        <!-- Account & Multi-Device Sync View -->
+        <div id="view-account" class="view-body panel-view hidden">
+          <div class="panel-header">
+            <h3>账号登录与多设备互联</h3>
+            <button id="btn-close-account" class="link-btn">返回</button>
+          </div>
+
+          <div id="account-logged-out" class="form-stack">
+            <label>
+              <span>同步服务器地址</span>
+              <input id="auth-server-url" type="text" placeholder="http://localhost:3789" />
+            </label>
+            <div class="auth-mode-tabs">
+              <button id="auth-tab-login" class="tab active">登录</button>
+              <button id="auth-tab-register" class="tab">注册新账号</button>
+            </div>
+            <label id="auth-email-wrap" class="hidden">
+              <span>邮箱（可选）</span>
+              <input id="auth-email" type="email" placeholder="you@example.com" />
+            </label>
+            <label>
+              <span id="auth-account-label">用户名或邮箱</span>
+              <input id="auth-account" type="text" placeholder="输入用户名" />
+            </label>
+            <label>
+              <span>密码（至少 6 位）</span>
+              <input id="auth-password" type="password" placeholder="••••••" />
+            </label>
+            <div id="auth-error" class="error-text hidden"></div>
+            <button id="btn-auth-submit" class="primary-btn full-width">登录并开启多设备同步</button>
+          </div>
+
+          <div id="account-logged-in" class="form-stack hidden">
+            <div class="account-card">
+              <div>
+                <div class="account-name" id="account-username"></div>
+                <div class="account-sub" id="account-server"></div>
+              </div>
+              <span id="account-conn-pill" class="conn-pill">在线</span>
+            </div>
+
+            <div class="devices-section">
+              <div class="devices-title">当前在线设备</div>
+              <div id="online-devices-list" class="devices-list"></div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btn-force-sync" class="primary-btn">立即同步</button>
+              <button id="btn-logout" class="danger-btn">退出登录</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI Settings View -->
+        <div id="view-settings" class="view-body panel-view hidden">
+          <div class="panel-header">
+            <h3>AI 模型设置</h3>
+            <button id="btn-close-settings" class="link-btn">完成</button>
+          </div>
+          <div class="form-stack">
+            <label>
+              <span>服务商预设</span>
+              <select id="ai-provider">
+                <option value="deepseek">DeepSeek API</option>
+                <option value="openai">OpenAI / Codex</option>
+                <option value="gemini">Gemini (OpenAI 兼容)</option>
+                <option value="custom">自定义 OpenAI 兼容</option>
+              </select>
+            </label>
+            <label>
+              <span>API Base URL</span>
+              <input id="ai-base-url" type="text" />
+            </label>
+            <label>
+              <span>Model</span>
+              <input id="ai-model" type="text" />
+            </label>
+            <label>
+              <span>API Key</span>
+              <input id="ai-api-key" type="password" placeholder="sk-..." />
+            </label>
+            <button id="btn-save-ai" class="primary-btn full-width">保存设置</button>
+          </div>
+        </div>
+
+        <!-- Strong Reminder Overlay -->
+        <div id="reminder-overlay" class="reminder-overlay hidden">
+          <div class="reminder-card">
+            <div class="reminder-badge" id="rem-stage">DDL 强提醒</div>
+            <div class="reminder-title" id="rem-title"></div>
+            <div class="reminder-due" id="rem-due"></div>
+            <div class="reminder-notes" id="rem-notes"></div>
+            <div class="reminder-actions">
+              <button id="rem-btn-complete" class="primary-btn full-width">✅ 现在完成</button>
+              <div class="snooze-row">
+                <button class="snooze-btn" data-min="15">延后 15m</button>
+                <button class="snooze-btn" data-min="60">延后 1h</button>
+                <button class="snooze-btn" data-min="180">延后 3h</button>
+              </div>
+              <button id="rem-btn-ack" class="secondary-btn full-width">已知晓本轮，等待下一节点</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
