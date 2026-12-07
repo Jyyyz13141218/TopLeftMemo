@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>TopLeftMemo · 多端同步备忘录</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: rgba(30, 41, 59, 0.88);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top left, #1e293b, var(--bg));
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .container { max-width: 540px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      backdrop-filter: blur(16px);
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 18px; margin: 0 0 4px; display: flex; justify-content: space-between; align-items: center; }
+    .sub { font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+    input, select, button {
+      font-size: 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      padding: 9px 11px;
+      background: rgba(15, 23, 42, 0.7);
+      color: var(--text);
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); }
+    button.ghost { background: transparent; }
+    .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+    .row > * { flex: 1; min-width: 110px; }
+    .memo-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+    }
+    .memo-title { font-size: 14px; font-weight: 600; }
+    .memo-title.done { text-decoration: line-through; color: var(--muted); }
+    .memo-meta { font-size: 12px; color: var(--warn); margin-top: 3px; }
+    .badge {
+      font-size: 10px; padding: 2px 6px; border-radius: 999px;
+      background: rgba(59, 130, 246, 0.2); color: #93c5fd; margin-left: 6px;
+    }
+    .status { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>
+        <span>TopLeftMemo</span>
+        <button class="ghost" onclick="syncNow()" id="syncBtn">同步</button>
+      </h1>
+      <div class="sub">手机 / 电脑浏览器通用版（通过 GitHub 私有 Gist 与 Mac 端实时合并）</div>
+
+      <details id="authBox">
+        <summary style="cursor:pointer;font-size:13px;color:#93c5fd;margin-bottom:8px;">GitHub 云同步配置（Token & Gist ID）</summary>
+        <div class="row">
+          <input id="tokenInput" type="password" placeholder="GitHub Token (ghp_...)" />
+        </div>
+        <div class="row">
+          <input id="gistInput" type="text" placeholder="Gist ID（与 Mac 端一致）" />
+          <button class="primary" style="flex:0 0 auto;" onclick="saveAuth()">保存并同步</button>
+        </div>
+      </details>
+      <div class="status" id="statusText">等待配置或同步...</div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <input id="titleInput" type="text" placeholder="记一条备忘，如：18:00 去动车站接对象" />
+      </div>
+      <div class="row">
+        <select id="priorityInput">
+          <option value="high">高优先级</option>
+          <option value="medium" selected>中优先级</option>
+          <option value="low">低优先级</option>
+        </select>
+        <select id="modeInput">
+          <option value="before">在此之前完成 (24/12/3h提醒)</option>
+          <option value="exact">准点必须完成 (1h/准点提醒)</option>
+        </select>
+      </div>
+      <div class="row">
+        <input id="dueInput" type="datetime-local" />
+        <button class="primary" style="flex:0 0 auto;" onclick="addMemo()">添加</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:14px;font-weight:600;margin-bottom:10px;">待办事项</div>
+      <div id="pendingList"></div>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-size:12px;color:var(--muted);">已完成</summary>
+        <div id="completedList" style="margin-top:8px;"></div>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    const LS_TOKEN = "tlm_token";
+    const LS_GIST = "tlm_gist";
+    const LS_MEMOS = "tlm_memos";
+
+    let memos = JSON.parse(localStorage.getItem(LS_MEMOS) || "[]");
+    document.getElementById("tokenInput").value = localStorage.getItem(LS_TOKEN) || "";
+    document.getElementById("gistInput").value = localStorage.getItem(LS_GIST) || "";
+
+    function setStatus(msg) {
+      document.getElementById("statusText").textContent = msg;
+    }
+
+    function saveAuth() {
+      localStorage.setItem(LS_TOKEN, document.getElementById("tokenInput").value.trim());
+      localStorage.setItem(LS_GIST, document.getElementById("gistInput").value.trim());
+      syncNow();
+    }
+
+    function mergeMemos(localList, remoteList) {
+      const map = new Map();
+      for (const m of localList) map.set(m.id, m);
+      for (const r of remoteList) {
+        const cur = map.get(r.id);
+        if (!cur || new Date(r.updatedAt) > new Date(cur.updatedAt)) {
+          map.set(r.id, r);
+        }
+      }
+      return Array.from(map.values()).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    }
+
+    async function syncNow() {
+      const token = (localStorage.getItem(LS_TOKEN) || "").trim();
+      const gistId = (localStorage.getItem(LS_GIST) || "").trim();
+      if (!token || !gistId) {
+        setStatus("请先展开上方配置，填入 GitHub Token 和 Gist ID");
+        return;
+      }
+      setStatus("正在同步...");
+      try {
+        const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const raw = data.files?.["memos.json"]?.content;
+        const remoteMemos = raw ? (JSON.parse(raw).memos || []) : [];
+        memos = mergeMemos(memos, remoteMemos);
+        localStorage.setItem(LS_MEMOS, JSON.stringify(memos));
+
+        await fetch(`https://api.github.com/gists/${gistId}`, {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            files: { "memos.json": { content: JSON.stringify({ version: 1, memos }, null, 2) } }
+          })
+        });
+        render();
+        setStatus(`同步成功 · ${new Date().toLocaleTimeString()}`);
+      } catch (e) {
+        setStatus(`同步失败: ${e.message}`);
+      }
+    }
+
+    function addMemo() {
+      const title = document.getElementById("titleInput").value.trim();
+      if (!title) return;
+      const priority = document.getElementById("priorityInput").value;
+      const deadlineMode = document.getElementById("modeInput").value;
+      const dueVal = document.getElementById("dueInput").value;
+      const now = new Date().toISOString();
+      const item = {
+        id: crypto.randomUUID().toUpperCase(),
+        title,
+        notes: "",
+        priority,
+        deadlineMode,
+        reminderHours: deadlineMode === "exact" ? [1, 0] : [24, 12, 3],
+        triggeredStages: [],
+        isCompleted: false,
+        createdAt: now,
+        updatedAt: now,
+        source: "user"
+      };
+      if (dueVal) item.dueAt = new Date(dueVal).toISOString();
+      memos.unshift(item);
+      localStorage.setItem(LS_MEMOS, JSON.stringify(memos));
+      document.getElementById("titleInput").value = "";
+      document.getElementById("dueInput").value = "";
+      render();
+      syncNow();
+    }
+
+    function toggleMemo(id) {
+      const now = new Date().toISOString();
+      memos = memos.map(m => m.id === id ? {
+        ...m,
+        isCompleted: !m.isCompleted,
+        completedAt: !m.isCompleted ? now : undefined,
+        updatedAt: now
+      } : m);
+      localStorage.setItem(LS_MEMOS, JSON.stringify(memos));
+      render();
+      syncNow();
+    }
+
+    function render() {
+      const pending = memos.filter(m => !m.isCompleted);
+      const done = memos.filter(m => m.isCompleted);
+      document.getElementById("pendingList").innerHTML = pending.length
+        ? pending.map(renderItem).join("")
+        : '<div style="color:var(--muted);font-size:13px;">暂无待办</div>';
+      document.getElementById("completedList").innerHTML = done.map(renderItem).join("");
+    }
+
+    function renderItem(m) {
+      const modeLabel = m.deadlineMode === "exact" ? "准点" : "截止";
+      const dueHtml = m.dueAt && !m.isCompleted
+        ? `<div class="memo-meta">${modeLabel}: ${new Date(m.dueAt).toLocaleString()}</div>` : "";
+      return `
+        <div class="memo-item">
+          <input type="checkbox" ${m.isCompleted ? "checked" : ""} onchange="toggleMemo('${m.id}')" style="width:18px;height:18px;flex:0 0 auto;margin-top:2px;" />
+          <div style="flex:1;">
+            <div class="memo-title ${m.isCompleted ? "done" : ""}">${m.title}<span class="badge">${m.priority}</span></div>
+            ${dueHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    render();
+    if (localStorage.getItem(LS_TOKEN) && localStorage.getItem(LS_GIST)) syncNow();
+  </script>
+</body>
+</html>

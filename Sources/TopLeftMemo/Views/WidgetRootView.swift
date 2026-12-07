@@ -6,7 +6,7 @@ enum QuickDDLOption: String, CaseIterable, Identifiable {
     case in13h = "+13h"
     case in25h = "+25h"
     case in48h = "+48h"
-    case custom = "自定义"
+    case custom = "指定日期时间"
 
     var id: String { rawValue }
 
@@ -28,7 +28,8 @@ final class WidgetUIState: ObservableObject {
     @Published var newTitle = ""
     @Published var newPriority: MemoPriority = .medium
     @Published var ddlOption: QuickDDLOption = .none
-    @Published var customDueDate = Date().addingTimeInterval(25 * 3600)
+    @Published var deadlineMode: DeadlineMode = .before
+    @Published var customDueDate = Date().addingTimeInterval(2 * 3600)
     @Published var showCompleted = false
 }
 
@@ -36,6 +37,7 @@ struct WidgetRootView: View {
     @ObservedObject var store: MemoStore
     @ObservedObject var reminderEngine: ReminderEngine
     @ObservedObject var aiService: AIService
+    @ObservedObject var syncService: SyncService
     @ObservedObject var panelController: FloatingPanelController
     @ObservedObject var uiState: WidgetUIState
     @ObservedObject var settingsState: AISettingsState
@@ -110,7 +112,12 @@ struct WidgetRootView: View {
                 Divider()
 
                 if panelController.showSettings {
-                    AISettingsView(aiService: aiService, state: settingsState) {
+                    AISettingsView(
+                        aiService: aiService,
+                        syncService: syncService,
+                        store: store,
+                        state: settingsState
+                    ) {
                         panelController.showSettings = false
                         panelController.collapseIfAllowed()
                     }
@@ -118,7 +125,7 @@ struct WidgetRootView: View {
                     quickAddSection
                     Divider()
                     memoListSection
-                    if let status = aiService.lastStatusMessage {
+                    if let status = aiService.lastStatusMessage ?? syncService.syncStatus {
                         Divider()
                         HStack {
                             Text(status)
@@ -168,6 +175,19 @@ struct WidgetRootView: View {
 
             Spacer()
 
+            if syncService.config.mode == .githubGist {
+                Button {
+                    Task { await syncService.syncWithGist(store: store) }
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption)
+                        .foregroundStyle(syncService.isSyncing ? .blue : .secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(syncService.isSyncing)
+                .help("立即与 GitHub Gist 同步")
+            }
+
             Button {
                 Task { await aiService.organizeMemos(in: store) }
             } label: {
@@ -194,7 +214,8 @@ struct WidgetRootView: View {
             .help(panelController.isPinned ? "取消锁定展开" : "锁定保持展开")
 
             Button {
-                settingsState.draftConfig = aiService.config
+                settingsState.draftAIConfig = aiService.config
+                settingsState.draftSyncConfig = syncService.config
                 panelController.showSettings.toggle()
             } label: {
                 Image(systemName: "gearshape")
@@ -202,7 +223,7 @@ struct WidgetRootView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("AI 模型设置")
+            .help("AI 与多端同步设置")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -238,7 +259,7 @@ struct WidgetRootView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 100)
+                .frame(width: 96)
 
                 Picker("DDL", selection: $uiState.ddlOption) {
                     ForEach(QuickDDLOption.allCases) { opt in
@@ -250,10 +271,26 @@ struct WidgetRootView: View {
                 .frame(maxWidth: .infinity)
             }
 
+            if uiState.ddlOption != .none {
+                Picker("时间类型", selection: $uiState.deadlineMode) {
+                    ForEach(DeadlineMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+            }
+
             if uiState.ddlOption == .custom {
-                DatePicker("截止", selection: $uiState.customDueDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-                    .font(.caption2)
-                    .controlSize(.small)
+                DatePicker(
+                    "具体时间",
+                    selection: $uiState.customDueDate,
+                    in: Date()...,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .font(.caption2)
+                .controlSize(.small)
             }
         }
         .padding(.horizontal, 12)
@@ -339,8 +376,8 @@ struct WidgetRootView: View {
 
                 if let dueAt = memo.dueAt, !memo.isCompleted {
                     HStack(spacing: 4) {
-                        Image(systemName: "bell")
-                        Text("DDL: \(dueAt.formatted(date: .numeric, time: .shortened)) (\(shortCountdown(to: dueAt)))")
+                        Image(systemName: memo.deadlineMode == .exact ? "alarm" : "bell")
+                        Text("\(memo.deadlineMode.shortBadge): \(dueAt.formatted(date: .numeric, time: .shortened)) (\(shortCountdown(to: dueAt)))")
                     }
                     .font(.system(size: 10))
                     .foregroundStyle(dueAt.timeIntervalSinceNow <= 3 * 3600 ? .red : .orange)
@@ -364,10 +401,18 @@ struct WidgetRootView: View {
 
     private func submitNewMemo() {
         let due = uiState.ddlOption.targetDate(customDate: uiState.customDueDate)
-        store.addMemo(title: uiState.newTitle, priority: uiState.newPriority, dueAt: due)
+        store.addMemo(
+            title: uiState.newTitle,
+            priority: uiState.newPriority,
+            dueAt: due,
+            deadlineMode: uiState.deadlineMode
+        )
         uiState.newTitle = ""
         uiState.ddlOption = .none
         isInputFocused = false
+        if syncService.config.mode == .githubGist {
+            Task { await syncService.syncWithGist(store: store) }
+        }
     }
 
     private func priorityColor(_ p: MemoPriority) -> Color {

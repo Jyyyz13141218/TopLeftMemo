@@ -19,7 +19,18 @@ def get_memos_path() -> Path:
     custom = os.environ.get("TOPLEFT_MEMO_FILE")
     if custom:
         return Path(custom).expanduser()
-    return Path.home() / "Library" / "Application Support" / "TopLeftMemo" / "memos.json"
+    app_support = Path.home() / "Library" / "Application Support" / "TopLeftMemo"
+    sync_cfg_path = app_support / "sync_config.json"
+    if sync_cfg_path.exists():
+        try:
+            cfg = json.loads(sync_cfg_path.read_text(encoding="utf-8"))
+            if cfg.get("mode") == "iCloudDrive":
+                icloud = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "TopLeftMemo" / "memos.json"
+                if icloud.parent.parent.exists():
+                    return icloud
+        except Exception:
+            pass
+    return app_support / "memos.json"
 
 
 def now_iso() -> str:
@@ -75,11 +86,16 @@ TOOLS: List[Dict[str, Any]] = [
                 "title": {"type": "string", "description": "Memo title"},
                 "notes": {"type": "string", "default": "", "description": "Optional details or action steps"},
                 "priority": {"type": "string", "enum": ["high", "medium", "low"], "default": "medium"},
-                "due_at": {"type": "string", "description": "Optional ISO8601 deadline, e.g. 2026-12-02T18:00:00+08:00"},
+                "due_at": {"type": "string", "description": "Optional ISO8601 deadline, e.g. 2026-12-03T18:00:00+08:00"},
+                "deadline_mode": {
+                    "type": "string",
+                    "enum": ["before", "exact"],
+                    "default": "before",
+                    "description": "'before' = complete before due_at (24h/12h/3h reminders); 'exact' = must happen at exact due_at (1h/0h reminders)",
+                },
                 "reminder_hours": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "default": [24, 12, 3],
                     "description": "Hours before due_at to trigger strong reminders",
                 },
             },
@@ -174,12 +190,15 @@ def handle_tool_call(name: str, args: Dict[str, Any]) -> str:
         return json.dumps({"count": len(filtered), "memos": filtered}, ensure_ascii=False, indent=2)
 
     if name == "add_memo":
+        deadline_mode = args.get("deadline_mode", "before")
+        default_hours = [1, 0] if deadline_mode == "exact" else [24, 12, 3]
         item: Dict[str, Any] = {
             "id": str(uuid.uuid4()).upper(),
             "title": args["title"].strip(),
             "notes": args.get("notes", ""),
             "priority": args.get("priority", "medium"),
-            "reminderHours": sorted(args.get("reminder_hours", [24, 12, 3]), reverse=True),
+            "deadlineMode": deadline_mode,
+            "reminderHours": sorted(args.get("reminder_hours") or default_hours, reverse=True),
             "triggeredStages": [],
             "isCompleted": False,
             "createdAt": ts,

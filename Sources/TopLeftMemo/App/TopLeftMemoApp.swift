@@ -18,18 +18,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = MemoStore()
     private lazy var reminderEngine = ReminderEngine(store: store)
     private let aiService = AIService()
+    private let syncService = SyncService()
     private let panelController = FloatingPanelController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        syncService.bind(store: store)
 
         let uiState = WidgetUIState()
-        let settingsState = AISettingsState(config: aiService.config)
+        let settingsState = AISettingsState(
+            aiConfig: aiService.config,
+            syncConfig: syncService.config
+        )
 
         let rootView = WidgetRootView(
             store: store,
             reminderEngine: reminderEngine,
             aiService: aiService,
+            syncService: syncService,
             panelController: panelController,
             uiState: uiState,
             settingsState: settingsState

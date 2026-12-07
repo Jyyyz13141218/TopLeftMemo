@@ -66,3 +66,50 @@ struct AIConfig: Codable, Equatable {
         }
     }
 }
+
+enum SyncMode: String, Codable, CaseIterable, Identifiable {
+    case localOnly
+    case iCloudDrive
+    case githubGist
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .localOnly: return "仅本机存储"
+        case .iCloudDrive: return "iCloud Drive（Apple 多端）"
+        case .githubGist: return "GitHub Gist（全平台电脑/手机）"
+        }
+    }
+}
+
+struct SyncConfig: Codable, Equatable {
+    var mode: SyncMode = .localOnly
+    var githubToken: String = ""
+    var gistID: String = ""
+    var lastSyncedAt: Date?
+
+    static func configFileURL() -> URL {
+        MemoStore.appSupportDirectory().appendingPathComponent("sync_config.json")
+    }
+
+    static func load() -> SyncConfig {
+        let url = configFileURL()
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(SyncConfig.self, from: data) else {
+            return SyncConfig()
+        }
+        return decoded
+    }
+
+    func save() {
+        let url = Self.configFileURL()
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if let data = try? JSONEncoder().encode(self) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}

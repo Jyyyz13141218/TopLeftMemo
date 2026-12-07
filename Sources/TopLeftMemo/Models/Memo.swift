@@ -29,13 +29,44 @@ enum MemoSource: String, Codable {
     case ai
 }
 
+enum DeadlineMode: String, Codable, CaseIterable, Identifiable {
+    /// Complete before dueAt (default reminders: 24h, 12h, 3h before dueAt)
+    case before
+    /// Must happen / complete at exact dueAt (default reminders: 1h before and at dueAt 0h)
+    case exact
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .before: return "在此之前完成"
+        case .exact: return "准点必须完成"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .before: return "截止"
+        case .exact: return "准点"
+        }
+    }
+
+    var defaultReminderHours: [Int] {
+        switch self {
+        case .before: return [24, 12, 3]
+        case .exact: return [1, 0]
+        }
+    }
+}
+
 struct MemoItem: Identifiable, Codable, Equatable {
     var id: UUID
     var title: String
     var notes: String
     var priority: MemoPriority
     var dueAt: Date?
-    /// Default 3-stage DDL reminder milestones in hours before dueAt: 24h, 12h, 3h.
+    var deadlineMode: DeadlineMode
+    /// Reminder milestones in hours before dueAt (e.g. [24, 12, 3] for `.before`, [1, 0] for `.exact`).
     var reminderHours: [Int]
     /// Stages (hours) already acknowledged by user.
     var triggeredStages: [Int]
@@ -55,7 +86,8 @@ struct MemoItem: Identifiable, Codable, Equatable {
         notes: String = "",
         priority: MemoPriority = .medium,
         dueAt: Date? = nil,
-        reminderHours: [Int] = MemoItem.defaultReminderHours,
+        deadlineMode: DeadlineMode = .before,
+        reminderHours: [Int]? = nil,
         triggeredStages: [Int] = [],
         snoozedUntil: Date? = nil,
         isCompleted: Bool = false,
@@ -69,7 +101,8 @@ struct MemoItem: Identifiable, Codable, Equatable {
         self.notes = notes
         self.priority = priority
         self.dueAt = dueAt
-        self.reminderHours = reminderHours.sorted(by: >)
+        self.deadlineMode = deadlineMode
+        self.reminderHours = (reminderHours ?? deadlineMode.defaultReminderHours).sorted(by: >)
         self.triggeredStages = triggeredStages
         self.snoozedUntil = snoozedUntil
         self.isCompleted = isCompleted
@@ -79,6 +112,30 @@ struct MemoItem: Identifiable, Codable, Equatable {
         self.source = source
     }
 
+    enum CodingKeys: String, CodingKey {
+        case id, title, notes, priority, dueAt, deadlineMode
+        case reminderHours, triggeredStages, snoozedUntil
+        case isCompleted, completedAt, createdAt, updatedAt, source
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        priority = try c.decodeIfPresent(MemoPriority.self, forKey: .priority) ?? .medium
+        dueAt = try c.decodeIfPresent(Date.self, forKey: .dueAt)
+        deadlineMode = try c.decodeIfPresent(DeadlineMode.self, forKey: .deadlineMode) ?? .before
+        reminderHours = (try c.decodeIfPresent([Int].self, forKey: .reminderHours) ?? deadlineMode.defaultReminderHours).sorted(by: >)
+        triggeredStages = try c.decodeIfPresent([Int].self, forKey: .triggeredStages) ?? []
+        snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+        isCompleted = try c.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        source = try c.decodeIfPresent(MemoSource.self, forKey: .source) ?? .user
+    }
+
     /// Returns the most urgent unacknowledged reminder stage (in hours before dueAt) that is currently due.
     func activeReminderStage(at now: Date = Date()) -> Int? {
         guard !isCompleted, let dueAt else { return nil }
@@ -86,7 +143,7 @@ struct MemoItem: Identifiable, Codable, Equatable {
             return nil
         }
 
-        let sortedDesc = reminderHours.sorted(by: >) // e.g. [24, 12, 3]
+        let sortedDesc = reminderHours.sorted(by: >)
         var dueStages: [Int] = []
         for stage in sortedDesc {
             let triggerTime = dueAt.addingTimeInterval(-TimeInterval(stage) * 3600)
@@ -94,16 +151,16 @@ struct MemoItem: Identifiable, Codable, Equatable {
                 dueStages.append(stage)
             }
         }
-        // Pick the smallest hour value (closest to DDL, e.g., 3h over 12h over 24h).
         return dueStages.min()
     }
 
     func stageIndexDescription(for stage: Int) -> String {
         let sortedDesc = reminderHours.sorted(by: >)
+        let stageLabel = stage == 0 ? "准点时间已到" : "提前 \(stage)h"
         if let idx = sortedDesc.firstIndex(of: stage) {
-            return "第 \(idx + 1)/\(sortedDesc.count) 次提醒（提前 \(stage)h）"
+            return "[\(deadlineMode.label)] 第 \(idx + 1)/\(sortedDesc.count) 次提醒（\(stageLabel)）"
         }
-        return "提前 \(stage)h 提醒"
+        return "[\(deadlineMode.label)] \(stageLabel) 提醒"
     }
 }
 

@@ -5,7 +5,7 @@ import Foundation
 final class MemoStore: ObservableObject {
     @Published private(set) var memos: [MemoItem] = []
 
-    let fileURL: URL
+    private(set) var fileURL: URL
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var directoryFD: Int32 = -1
     private var lastLoadedModificationDate: Date?
@@ -17,10 +17,26 @@ final class MemoStore: ObservableObject {
         return base.appendingPathComponent("TopLeftMemo", isDirectory: true)
     }
 
-    init(fileURL: URL? = nil) {
-        let dir = Self.appSupportDirectory()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.fileURL = fileURL ?? dir.appendingPathComponent("memos.json")
+    nonisolated static func iCloudDirectory() -> URL? {
+        let iCloudRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: iCloudRoot.path) else {
+            return nil
+        }
+        return iCloudRoot.appendingPathComponent("TopLeftMemo", isDirectory: true)
+    }
+
+    nonisolated static func defaultMemosURL(for syncMode: SyncMode) -> URL {
+        if syncMode == .iCloudDrive, let icloudDir = iCloudDirectory() {
+            return icloudDir.appendingPathComponent("memos.json")
+        }
+        return appSupportDirectory().appendingPathComponent("memos.json")
+    }
+
+    init(fileURL: URL? = nil, syncMode: SyncMode = SyncConfig.load().mode) {
+        let resolvedURL = fileURL ?? Self.defaultMemosURL(for: syncMode)
+        try? FileManager.default.createDirectory(at: resolvedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        self.fileURL = resolvedURL
 
         if !FileManager.default.fileExists(atPath: self.fileURL.path) {
             persist(memos: [])
@@ -30,8 +46,30 @@ final class MemoStore: ObservableObject {
         startWatchingDirectory()
     }
 
-    deinit {
+    isolated deinit {
         directoryWatcher?.cancel()
+    }
+
+    func switchStorage(to syncMode: SyncMode) {
+        let newURL = Self.defaultMemosURL(for: syncMode)
+        guard newURL != fileURL else { return }
+
+        let currentMemos = memos
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
+        directoryFD = -1
+
+        try? FileManager.default.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        self.fileURL = newURL
+
+        if FileManager.default.fileExists(atPath: newURL.path) {
+            let existing = Self.readMemos(from: newURL)
+            let merged = Self.mergeMemos(local: currentMemos, remote: existing)
+            applyAndPersist(merged)
+        } else {
+            applyAndPersist(currentMemos)
+        }
+        startWatchingDirectory()
     }
 
     // MARK: - Queries
@@ -72,7 +110,8 @@ final class MemoStore: ObservableObject {
         notes: String = "",
         priority: MemoPriority = .medium,
         dueAt: Date? = nil,
-        reminderHours: [Int] = MemoItem.defaultReminderHours,
+        deadlineMode: DeadlineMode = .before,
+        reminderHours: [Int]? = nil,
         source: MemoSource = .user
     ) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,6 +122,7 @@ final class MemoStore: ObservableObject {
             notes: notes,
             priority: priority,
             dueAt: dueAt,
+            deadlineMode: deadlineMode,
             reminderHours: reminderHours,
             source: source
         )
@@ -145,16 +185,52 @@ final class MemoStore: ObservableObject {
         applyAndPersist(newMemos)
     }
 
+    func mergeRemoteMemos(_ remoteMemos: [MemoItem]) {
+        let merged = Self.mergeMemos(local: memos, remote: remoteMemos)
+        if merged != memos {
+            applyAndPersist(merged)
+        }
+    }
+
+    nonisolated static func mergeMemos(local: [MemoItem], remote: [MemoItem]) -> [MemoItem] {
+        var byID: [UUID: MemoItem] = [:]
+        for item in local {
+            byID[item.id] = item
+        }
+        for r in remote {
+            if let existing = byID[r.id] {
+                if r.updatedAt > existing.updatedAt {
+                    byID[r.id] = r
+                }
+            } else {
+                byID[r.id] = r
+            }
+        }
+        return Array(byID.values).sorted { $0.createdAt > $1.createdAt }
+    }
+
     // MARK: - Persistence & Real-time Sync
 
     func loadFromDisk() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        if let db = try? decoder.decode(MemoDatabase.self, from: data) {
-            self.memos = db.memos
+        let decoded = Self.readMemos(from: fileURL)
+        if !decoded.isEmpty || FileManager.default.fileExists(atPath: fileURL.path) {
+            self.memos = decoded
             self.lastLoadedModificationDate = modificationDate(of: fileURL)
         }
+    }
+
+    nonisolated private static func readMemos(from url: URL) -> [MemoItem] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(MemoDatabase.self, from: data))?.memos ?? []
+    }
+
+    func encodedDatabaseData() -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try? encoder.encode(MemoDatabase(version: 1, memos: memos))
     }
 
     private func applyAndPersist(_ updated: [MemoItem]) {
